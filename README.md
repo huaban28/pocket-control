@@ -13,6 +13,24 @@ It works two ways:
 
 Pocket Control is based on the [AI Passport Home Assistant dashboard](https://github.com/anneviliu/ai-passport-home-assistant) and the official [FoloToy AI Passport](https://github.com/folotoy/ai-passport) board project at the pinned revision in [UPSTREAM](UPSTREAM). The [original setup guide](UPSTREAM-README.md) covers browser provisioning and attribution; the dashboard behavior described here supersedes its dashboard instructions.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/images/overview.svg" width="320" alt="Pocket Control home overview on the AI Passport: 1 light on, 70.0 °F outside, 0 gal/min water flow, EV not connected">
+  <br>
+  <em>Home overview — lights, outside temperature, water flow, and EV status at a glance. Hold OK to turn off all lights.</em>
+</p>
+
+| Room groups | Room controls |
+| --- | --- |
+| <img src="docs/images/rooms.svg" width="300" alt="Room and system group list showing Lights on, People and phones, 3D Printer, and Water / Flume"> | <img src="docs/images/living-dining.svg" width="300" alt="Living and Dining group listing four lights with their on/off states"> |
+| 21 room and system groups, classified automatically by entity name. | Toggle individual lights with OK; hold UP to go back. |
+
+| Heat pump | 3D printer |
+| --- | --- |
+| <img src="docs/images/heat-pump.svg" width="300" alt="Heat Pump page showing heat_cool idle mode, 50–85 °F target range, 65.0 °F inside, and 70.0 °F outside"> | <img src="docs/images/3d-printer.svg" width="300" alt="3D Printer group listing printer job and axis entities"> |
+| Mode/activity, target range, and inside/outside temperatures. | Any Home Assistant entities — here a 3D printer — land in their own group. |
+
 ## Highlights
 
 - **Four-card home overview** — lights on, outside (or inside) temperature, water flow (or people home), and EV charger status (or inside temperature), computed live by Home Assistant templates.
