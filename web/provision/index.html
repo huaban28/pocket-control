@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>AI Passport · Home Assistant 配网</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="masthead">
+    <a class="brand" href="#main">AI PASSPORT</a>
+    <p>HOME ASSISTANT / 蓝牙配网</p>
+  </header>
+
+  <main id="main">
+    <section class="intro" aria-labelledby="page-title">
+      <p class="folio">WEB BLUETOOTH</p>
+      <h1 id="page-title">把网络和仪表盘配置写入设备。</h1>
+      <p class="lede">配置只在此浏览器与附近的 AI Passport 之间传输，不会上传到服务器，也不会保存在网页中。</p>
+    </section>
+
+    <section class="step connect-step" aria-labelledby="connect-title">
+      <div class="step-number" aria-hidden="true">01</div>
+      <div class="step-content">
+        <h2 id="connect-title">连接设备</h2>
+        <p>在仪表盘长按下键，看到配对码后，点击连接并选择 <strong>Folo HA</strong>。</p>
+        <button id="connect-button" type="button">连接 AI Passport</button>
+        <div class="status-block" role="status" aria-live="polite">
+          <span>连接状态</span>
+          <strong id="connection-status">尚未连接</strong>
+        </div>
+        <p id="compatibility-note" class="compatibility-note" hidden></p>
+      </div>
+    </section>
+
+    <form id="provision-form" novalidate>
+      <section class="step" aria-labelledby="network-title">
+        <div class="step-number" aria-hidden="true">02</div>
+        <div class="step-content field-grid">
+          <h2 id="network-title">Wi‑Fi</h2>
+          <label class="field field-wide">
+            <span>网络名称（仅支持 2.4 GHz）</span>
+            <input id="wifi-ssid" name="wifi_ssid" type="text" maxlength="32" autocomplete="off" required>
+          </label>
+          <label class="field field-wide">
+            <span>Wi‑Fi 密码</span>
+            <input id="wifi-password" name="wifi_password" type="password" maxlength="64" autocomplete="new-password">
+          </label>
+        </div>
+      </section>
+
+      <section class="step" aria-labelledby="ha-title">
+        <div class="step-number" aria-hidden="true">03</div>
+        <div class="step-content field-grid">
+          <h2 id="ha-title">Home Assistant</h2>
+          <label class="field field-wide">
+            <span>访问地址</span>
+            <input id="ha-url" name="ha_url" type="url" maxlength="191" placeholder="https://home.example.com" autocomplete="url" required>
+          </label>
+          <label class="field field-wide">
+            <span>Long‑Lived Access Token</span>
+            <input id="ha-token" name="ha_token" type="password" maxlength="383" autocomplete="new-password" required>
+          </label>
+          <p class="field-note field-wide">建议使用 HTTPS。HTTP 会让设备访问 HA 时以明文发送令牌。</p>
+        </div>
+      </section>
+
+      <section class="step" aria-labelledby="entity-title">
+        <div class="step-number" aria-hidden="true">04</div>
+        <div class="step-content field-grid">
+          <h2 id="entity-title">仪表盘实体</h2>
+          <p class="section-note field-wide">至少填写一个完整实体 ID。传感器会自动显示中文名称，灯和开关可在设备上切换。</p>
+          <label class="field">
+            <span>实体 1</span>
+            <input class="entity-input" name="entity_1" type="text" maxlength="63" placeholder="sensor.room_temperature" autocomplete="off" required>
+          </label>
+          <label class="field">
+            <span>实体 2</span>
+            <input class="entity-input" name="entity_2" type="text" maxlength="63" placeholder="sensor.room_relative_humidity" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>实体 3</span>
+            <input class="entity-input" name="entity_3" type="text" maxlength="63" placeholder="sensor.room_co2_density" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>实体 4</span>
+            <input class="entity-input" name="entity_4" type="text" maxlength="63" placeholder="sensor.room_pm25_density" autocomplete="off">
+          </label>
+          <label class="field field-code">
+            <span>设备屏幕上的配对码</span>
+            <input id="pairing-code" name="pairing_code" type="text" inputmode="text" maxlength="14" placeholder="ABCD-EF12-3456" autocomplete="one-time-code" required>
+          </label>
+          <div class="submit-area field-wide">
+            <button id="submit-button" type="submit" disabled>加密并写入设备</button>
+            <p id="form-status" role="status" aria-live="polite">请先连接设备。</p>
+          </div>
+        </div>
+      </section>
+    </form>
+
+    <section id="portal-step" class="step portal-step" aria-labelledby="portal-title">
+      <div class="step-number" aria-hidden="true">05</div>
+      <div class="step-content">
+        <h2 id="portal-title">门户网络认证</h2>
+        <p class="section-note">仅当设备屏幕显示 <strong>Portal login required</strong> 时执行。连接屏幕所示的临时热点，认证流量会由 AI Passport 转发，门户最终放行的是真机。</p>
+        <div class="route-map" aria-label="认证流量路径">
+          <div class="route-node">
+            <span>浏览器</span>
+            <strong>认证页面</strong>
+          </div>
+          <span class="route-edge" aria-hidden="true"></span>
+          <div class="route-node route-node-active">
+            <span>AI Passport</span>
+            <strong>SoftAP / NAPT</strong>
+          </div>
+          <span class="route-edge" aria-hidden="true"></span>
+          <div class="route-node">
+            <span>目标 Wi‑Fi</span>
+            <strong>门户放行真机</strong>
+          </div>
+        </div>
+        <ol class="portal-instructions">
+          <li>在电脑或手机的 Wi‑Fi 设置中连接设备屏幕上的 <strong>FoloHA-Auth-*</strong>，密码也显示在屏幕上。</li>
+          <li>保持该热点连接，点击下面的按钮。门户登录会在新标签页打开。</li>
+          <li>完成登录后返回本页。设备会自动复检，并在成功后关闭临时热点。</li>
+        </ol>
+        <div class="portal-actions">
+          <a id="portal-login-link" class="button-link" href="http://neverssl.com/" target="_blank" rel="noopener noreferrer">打开网络认证页面</a>
+          <p id="portal-status" role="status" aria-live="polite">等待设备检查网络。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>需要 Chrome 或 Edge，并通过 HTTPS 或 localhost 打开。iPhone 和 iPad 的 Safari 暂不支持 Web Bluetooth。</p>
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

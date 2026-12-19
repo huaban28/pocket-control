@@ -1,0 +1,83 @@
+menu "Home Assistant dashboard"
+
+    config HA_WIFI_SSID
+        string "2.4 GHz Wi-Fi SSID"
+        default ""
+        help
+            Wi-Fi network used to reach Home Assistant. The ESP32-C3 supports
+            2.4 GHz networks only.
+
+    config HA_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+        help
+            Leave empty only for an open network. This value is compiled into
+            the local firmware image; never commit the generated sdkconfig.
+
+    config HA_BASE_URL
+        string "Home Assistant base URL"
+        default ""
+        help
+            Include the scheme and port when needed, for example
+            https://home.example.net or http://192.168.1.50:8123.
+            HTTPS uses the ESP-IDF certificate bundle. HTTP sends the access
+            token unencrypted and should be limited to a trusted local network.
+
+    config HA_ACCESS_TOKEN
+        string "Home Assistant long-lived access token"
+        default ""
+        help
+            Create this token in the Home Assistant user profile. It is embedded
+            in the local firmware image, never logged by the application, and
+            must not be committed through sdkconfig or build artifacts.
+
+    config HA_ENTITY_1
+        string "Entity 1"
+        default ""
+        help
+            Full Home Assistant entity ID, such as light.desk. Light and switch
+            entities can be toggled; other domains are shown read-only.
+
+    config HA_ENTITY_2
+        string "Entity 2"
+        default ""
+
+    config HA_ENTITY_3
+        string "Entity 3"
+        default ""
+
+    config HA_ENTITY_4
+        string "Entity 4"
+        default ""
+
+    config HA_POLL_SECONDS
+        int "State refresh interval (seconds)"
+        range 3 300
+        default 10
+        help
+            REST polling interval while Wi-Fi is connected. A longer interval
+            reduces radio use and Home Assistant request load.
+
+    config HA_CAPTIVE_CHECK_URL
+        string "Captive portal connectivity-check URL"
+        default "http://connectivitycheck.gstatic.com/generate_204"
+        help
+            This unauthenticated HTTP endpoint must return status 204 with no
+            redirect when Internet access is unrestricted. Captive responses
+            start a temporary SoftAP/NAPT bridge for browser authentication.
+            No Home Assistant token is attached to this request.
+
+    config HA_DIM_AFTER_SECONDS
+        int "Dim display after inactivity (seconds)"
+        range 10 3600
+        default 30
+
+    config HA_DIM_BRIGHTNESS
+        int "Idle backlight level (percent)"
+        range 0 50
+        default 15
+        help
+            Any button press restores full brightness and is consumed as a wake
+            action so an accidental toggle cannot occur from a dim screen.
+
+endmenu

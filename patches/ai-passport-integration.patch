@@ -1,0 +1,389 @@
+diff --git a/components/bsp/src/bsp_button.c b/components/bsp/src/bsp_button.c
+index c160bb8..8c1cac6 100644
+--- a/components/bsp/src/bsp_button.c
++++ b/components/bsp/src/bsp_button.c
+@@ -60,7 +60,11 @@ esp_err_t bsp_button_init(bsp_btn_cb_t cb, void *user) {
+             .min          = BTN_MV[i][0],
+             .max          = BTN_MV[i][1],
+         };
+-        const button_config_t bc = { 0 };
++        // Shorten click arbitration. Preserve the deliberate DOWN hold for setup.
++        const button_config_t bc = {
++            .short_press_time = 40,
++            .long_press_time = i == BSP_BTN_UP ? 650 : 1500,
++        };
+         esp_err_t e = iot_button_new_adc_device(&bc, &ac, &s_btn[i]);
+         if (e != ESP_OK || !s_btn[i]) {
+             ESP_LOGE(TAG, "按键 %d 创建失败 (%s) —— 检查 GPIO%d 的 ADC 配置与分压电阻",
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index bfc7673..1ba02f3 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -2,14 +2,19 @@ idf_component_register(
+     SRCS "main.c"
+          "ui_pixel.c"
+          "ui_pixel_math.c"
+-         "demo_display.c"
+-         "demo_button.c"
+-         "demo_audio.c"
+-         "demo_battery.c"
+          "demo_radio.c"
+-         "demo_wifi.c"
+-         "demo_ble.c"
+-         "demo_low_power.c"
++         "fap_screenshot.c"
++         "fap_screenshot_protocol.c"
++         "ha_captive_portal.c"
++         "ha_config.c"
++         "ha_config_store.c"
++         "ha_dashboard_model.c"
++         "ha_provisioning_app.c"
++         "ha_provisioning_protocol.c"
++         "ha_ui_layout.c"
++         "ha_ui_theme.c"
++         "home_assistant_app.c"
++         "lv_font_ha_cn_16.c"
+     INCLUDE_DIRS "."
+-    REQUIRES bsp bt esp_event esp_hw_support esp_netif esp_timer esp_wifi nvs_flash
++    REQUIRES bt bsp esp_driver_usb_serial_jtag esp_event esp_http_client esp_netif esp_timer esp_wifi json mbedtls nvs_flash
+ )
+diff --git a/main/main.c b/main/main.c
+index 4624bde..71eac32 100644
+--- a/main/main.c
++++ b/main/main.c
+@@ -1,139 +1,138 @@
+-// main/main.c —— FoloToy AI Passport BSP 驱动参考示例:初始化 + 菜单 + 按键分发。
+-//
+-// 按键语义(全局统一):
+-//   上/下 短按   菜单中=移动选中项;演示页中=该页自定义
+-//   确定  短按   菜单中=进入选中项;演示页中=该页自定义
+-//   确定  长按   演示页中=返回菜单(由本文件统一拦截)
+-#include "bsp_i2c.h"
+-#include "bsp_display.h"
+-#include "bsp_button.h"
+-#include "bsp_audio.h"
++// Home Assistant dashboard product entry point for FoloToy AI Passport.
+ #include "bsp_battery.h"
+-#include "bsp_pins.h"      // 错误日志里要打印 BSP_LCD_* 引脚号
+-#include "demo.h"
+-#include "ui_pixel.h"
+-#include "lvgl.h"
+-#include "esp_log.h"
+-#include "esp_sleep.h"
+-
+-static const char *TAG = "main";
+-
+-static const demo_entry_t DEMOS[] = {
+-    { "Display", demo_display_enter, demo_display_exit, demo_display_key },
+-    { "Button",  demo_button_enter,  demo_button_exit,  demo_button_key  },
+-    { "Audio",   demo_audio_enter,   demo_audio_exit,   demo_audio_key   },
+-    { "Battery", demo_battery_enter, demo_battery_exit, demo_battery_key },
+-    { "Wi-Fi",   demo_wifi_enter,    demo_wifi_exit,    demo_wifi_key    },
+-    { "BLE",     demo_ble_enter,     demo_ble_exit,     demo_ble_key     },
+-    { "Low Power", demo_low_power_enter, demo_low_power_exit, demo_low_power_key },
+-};
+-#define DEMO_COUNT (sizeof(DEMOS) / sizeof(DEMOS[0]))
+-
+-// 各外设初始化结果:失败的项在菜单里标 [FAIL] 且不允许进入。
+-static bool s_ok[DEMO_COUNT];
++#include "bsp_button.h"
++#include "bsp_display.h"
++#include "bsp_i2c.h"
++#include "bsp_pins.h"
++#include "demo_radio.h"
++#include "fap_screenshot.h"
++#include "ha_config.h"
++#include "ha_config_store.h"
++#include "ha_provisioning_app.h"
++#include "home_assistant_app.h"
+ 
+-static lv_obj_t *s_menu_scr;
+-static lv_obj_t *s_cards[DEMO_COUNT];
+-static lv_obj_t *s_rows[DEMO_COUNT];
+-static lv_obj_t *s_mascot;
+-static int  s_sel;                 // 当前选中项
+-static int  s_active = -1;         // 当前所在演示页;-1 = 在菜单
++#include "esp_log.h"
++#include "esp_system.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/task.h"
+ 
+-static void menu_refresh(void) {
+-    for (size_t i = 0; i < DEMO_COUNT; i++) {
+-        lv_label_set_text_fmt(s_rows[i], "%s%s",
+-                              DEMOS[i].name,
+-                              s_ok[i] ? "" : "  [FAIL]");
+-        ui_pixel_set_selected(s_cards[i], (int)i == s_sel, s_ok[i]);
+-        lv_obj_set_style_text_color(s_rows[i],
+-            s_ok[i] ? lv_color_hex(UI_INK) : lv_color_hex(0x7A2020), 0);
+-    }
+-}
++#include <string.h>
+ 
+-static void menu_build(void) {
+-    s_menu_scr = ui_pixel_screen_create("FoloToy");
++static const char *TAG = "main";
+ 
+-    for (size_t i = 0; i < DEMO_COUNT; i++) {
+-        int x = 11 + (int)(i % 2) * 112;
+-        int y = 52 + (int)(i / 2) * 47;
+-        s_cards[i] = ui_pixel_panel_create(s_menu_scr, x, y, 102, 40, UI_PAPER);
+-        s_rows[i] = lv_label_create(s_cards[i]);
+-        lv_obj_set_style_text_font(s_rows[i], &lv_font_montserrat_14, 0);
+-        lv_obj_set_style_text_align(s_rows[i], LV_TEXT_ALIGN_CENTER, 0);
+-        lv_obj_center(s_rows[i]);
++typedef enum {
++    APP_MODE_DASHBOARD = 0,
++    APP_MODE_PROVISIONING,
++} app_mode_t;
++
++static app_mode_t s_mode;
++static bool s_restart_requested;
++
++static void restart_in_setup_task(void *argument)
++{
++    (void)argument;
++    esp_err_t error = ha_config_store_set_setup_requested(true);
++    if (error != ESP_OK) {
++        ESP_LOGE(TAG, "could not request provisioning: %s",
++                 esp_err_to_name(error));
++        s_restart_requested = false;
++        vTaskDelete(NULL);
++        return;
+     }
+-
+-    s_mascot = ui_pixel_mascot_create(s_menu_scr, 101, 242);
+-
+-    menu_refresh();
+-    lv_screen_load(s_menu_scr);
++    vTaskDelay(pdMS_TO_TICKS(100));
++    esp_restart();
+ }
+ 
+-static void enter_menu(void) {
+-    s_active = -1;
+-    menu_build();
+-}
+-
+-// 按键回调运行在 button 组件的任务里,操作 LVGL 必须加锁。
+-static void on_key(bsp_btn_t btn, bsp_btn_ev_t ev, void *user) {
+-    (void)user;
++// Button callbacks run in the button component task. The application method is
++// intentionally non-blocking; it changes local UI selection or queues network
++// work, and every LVGL access remains protected by the shared display lock.
++static void on_key(bsp_btn_t button, bsp_btn_ev_t event, void *user_data)
++{
++    (void)user_data;
+     if (!bsp_lvgl_lock(500)) return;
+-
+-    if (s_active >= 0) {
+-        if (btn == BSP_BTN_OK && ev == BSP_BTN_LONG) {     // 统一返回
+-            DEMOS[s_active].exit();
+-            enter_menu();
+-        } else {
+-            DEMOS[s_active].key(btn, ev);
+-        }
+-    } else if (ev == BSP_BTN_CLICK) {
+-        if (btn == BSP_BTN_UP)   { s_sel = (s_sel + DEMO_COUNT - 1) % DEMO_COUNT; menu_refresh(); }
+-        if (btn == BSP_BTN_DOWN) { s_sel = (s_sel + 1) % DEMO_COUNT;              menu_refresh(); }
+-        if (btn == BSP_BTN_OK && s_ok[s_sel]) {
+-            s_active = s_sel;
+-            ui_pixel_mascot_jump(s_mascot);
+-            lv_obj_delete(s_menu_scr);
+-            s_menu_scr = NULL;
+-            s_mascot = NULL;
+-            DEMOS[s_active].enter();
+-        } else if (btn == BSP_BTN_UP || btn == BSP_BTN_DOWN) {
+-            ui_pixel_mascot_jump(s_mascot);
++    bool request_restart = s_mode == APP_MODE_DASHBOARD ?
++        home_assistant_app_key(button, event) :
++        ha_provisioning_app_key(button, event);
++    bsp_lvgl_unlock();
++    if (request_restart && !s_restart_requested) {
++        s_restart_requested = true;
++        if (xTaskCreate(restart_in_setup_task, "ha_setup_restart", 2048,
++                        NULL, 5, NULL) != pdPASS) {
++            s_restart_requested = false;
+         }
+     }
+-    bsp_lvgl_unlock();
+ }
+ 
+-void app_main(void) {
+-    ESP_LOGI(TAG, "FoloToy AI Passport BSP demo 启动");
+-    esp_sleep_wakeup_cause_t wakeup = esp_sleep_get_wakeup_cause();
+-    if (wakeup != ESP_SLEEP_WAKEUP_UNDEFINED) {
+-        ESP_LOGI(TAG, "休眠唤醒原因: %d", wakeup);
+-    }
++void app_main(void)
++{
++    ESP_LOGI(TAG, "starting Home Assistant dashboard");
+ 
+-    bsp_i2c_init();
+-    bsp_i2c_scan();
++    esp_err_t nvs_error = demo_radio_nvs_prepare();
++    if (nvs_error != ESP_OK) {
++        ESP_LOGE(TAG, "NVS unavailable: %s", esp_err_to_name(nvs_error));
++    }
++    ha_config_t config;
++    bool setup_requested = false;
++    esp_err_t load_error = nvs_error == ESP_OK ?
++        ha_config_store_load(&config) : nvs_error;
++    if (load_error != ESP_OK) ha_config_load_build_defaults(&config);
++    if (nvs_error == ESP_OK) {
++        esp_err_t setup_error =
++            ha_config_store_setup_requested(&setup_requested);
++        if (setup_error != ESP_OK) {
++            ESP_LOGW(TAG, "could not read setup flag: %s",
++                     esp_err_to_name(setup_error));
++        }
++    }
++    bool config_valid = ha_config_validate(&config) == HA_CONFIG_OK;
++    s_mode = setup_requested || !config_valid ?
++        APP_MODE_PROVISIONING : APP_MODE_DASHBOARD;
+ 
+-    // 屏幕是本 demo 的 UI 载体,失败就没有菜单可言 —— 打清楚日志后退出,
+-    // 不做"串口菜单"降级(那会让本文件复杂一倍,违背参考示例的初衷)。
+     if (bsp_display_init() != ESP_OK || !bsp_lvgl_init()) {
+-        ESP_LOGE(TAG, "显示/LVGL 初始化失败,demo 无法继续。"
+-                      "检查 SPI 接线(MOSI=%d SCLK=%d CS=%d DC=%d BL=%d)",
++        ESP_LOGE(TAG,
++                 "display/LVGL initialization failed (MOSI=%d SCLK=%d CS=%d DC=%d BL=%d)",
+                  BSP_LCD_MOSI, BSP_LCD_SCLK, BSP_LCD_CS, BSP_LCD_DC, BSP_LCD_BL);
+         return;
+     }
+     bsp_display_backlight(100);
+ 
+-    // 其余外设单项失败不阻塞:菜单里标 [FAIL],其他项照常可测。
+-    s_ok[0] = true;                                   // Display 已确认可用
+-    s_ok[1] = (bsp_button_init(on_key, NULL) == ESP_OK);
+-    s_ok[2] = (bsp_audio_init() == ESP_OK);
+-    s_ok[3] = (bsp_battery_init() == ESP_OK);
+-    s_ok[4] = true;                                    // 页面内按需初始化并显示错误
+-    s_ok[5] = true;
+-    s_ok[6] = true;
++    // Battery telemetry is optional. Its page-level indicator degrades to
++    // "BAT --" when the gauge is missing or not ready.
++    esp_err_t i2c_error = bsp_i2c_init();
++    if (i2c_error == ESP_OK) {
++        esp_err_t battery_error = bsp_battery_init();
++        if (battery_error != ESP_OK) {
++            ESP_LOGW(TAG, "battery gauge unavailable: %s",
++                     esp_err_to_name(battery_error));
++        }
++    } else {
++        ESP_LOGW(TAG, "shared I2C unavailable: %s", esp_err_to_name(i2c_error));
++    }
+ 
+-    if (bsp_lvgl_lock(1000)) { enter_menu(); bsp_lvgl_unlock(); }
++    if (bsp_lvgl_lock(1000)) {
++        if (s_mode == APP_MODE_PROVISIONING) {
++            if (nvs_error == ESP_OK) {
++                ha_config_store_set_setup_requested(true);
++            }
++            ha_provisioning_app_start();
++        } else {
++            home_assistant_app_start(&config);
++        }
++        bsp_lvgl_unlock();
++    } else {
++        ESP_LOGE(TAG, "could not acquire LVGL lock for dashboard startup");
++        return;
++    }
+ 
+-    ESP_LOGI(TAG, "就绪:Display=%d Button=%d Audio=%d Battery=%d",
+-             s_ok[0], s_ok[1], s_ok[2], s_ok[3]);
++    esp_err_t button_error = bsp_button_init(on_key, NULL);
++    if (button_error != ESP_OK) {
++        ESP_LOGE(TAG, "button initialization failed: %s",
++                 esp_err_to_name(button_error));
++    }
++    esp_err_t screenshot_error = fap_screenshot_start();
++    if (screenshot_error != ESP_OK) {
++        ESP_LOGW(TAG, "USB screenshot service unavailable: %s",
++                 esp_err_to_name(screenshot_error));
++    }
++    memset(&config, 0, sizeof(config));
+ }
+diff --git a/sdkconfig.defaults b/sdkconfig.defaults
+index b74e1d6..0bc1602 100644
+--- a/sdkconfig.defaults
++++ b/sdkconfig.defaults
+@@ -30,16 +30,35 @@ CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+ # --- LVGL ---
+ CONFIG_LV_COLOR_DEPTH_16=y
+ CONFIG_LV_FONT_MONTSERRAT_14=y
++CONFIG_LV_FONT_MONTSERRAT_16=y
+ CONFIG_LV_FONT_MONTSERRAT_20=y
++CONFIG_LV_USE_SNAPSHOT=y
+ # LVGL 内置 malloc 池大小(KB)。它是独立静态区、不与系统堆共享,配大了会白白占用 RAM。
+ # 本 demo UI 简单,24KB 足够;若自建复杂界面出现绘制卡死/看门狗,调大此值。
+ CONFIG_LV_MEM_SIZE_KILOBYTES=24
+ 
++# --- Home Assistant HTTPS ---
++# Public HTTPS endpoints are verified against ESP-IDF's built-in root bundle.
++# Local self-signed certificates must be replaced by a trusted certificate or
++# accessed through a trusted reverse proxy; certificate checks stay enabled.
++CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
++CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
++
++# --- Captive portal authentication bridge ---
++# The endpoint must return HTTP 204 without redirects on an unrestricted
++# network. Any intercepted 2xx/3xx or HTTP 511 response starts the temporary
++# AP+STA NAPT bridge so a browser can authenticate as this device.
++CONFIG_HA_CAPTIVE_CHECK_URL="http://connectivitycheck.gstatic.com/generate_204"
++CONFIG_LWIP_IP_FORWARD=y
++CONFIG_LWIP_IPV4_NAPT=y
++
+ # --- 系统 ---
+ CONFIG_FREERTOS_HZ=1000
+ 
+-# --- Bluetooth LE / NimBLE ---
+-# ESP32-C3 仅支持 BLE；示例只启用单连接 peripheral 所需的最小 host 配置。
++# --- Bluetooth ---
++# NimBLE runs only during the ten-minute browser-provisioning session. The
++# device restarts into the Wi-Fi dashboard after saving, so BLE and TLS do not
++# compete for RAM during normal use.
+ CONFIG_BT_ENABLED=y
+ CONFIG_BT_NIMBLE_ENABLED=y
+ CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+diff --git a/tools/validate.sh b/tools/validate.sh
+index 07217f4..80bd775 100755
+--- a/tools/validate.sh
++++ b/tools/validate.sh
+@@ -28,6 +28,35 @@ run_static_checks() {
+         tests/test_ui_pixel_math.c main/ui_pixel_math.c \
+         -o "${test_dir}/test_ui_pixel_math"
+     "${test_dir}/test_ui_pixel_math"
++    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
++        tests/test_ha_dashboard_model.c main/ha_dashboard_model.c \
++        -o "${test_dir}/test_ha_dashboard_model"
++    "${test_dir}/test_ha_dashboard_model"
++    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
++        tests/test_ha_captive_portal.c main/ha_captive_portal.c \
++        -o "${test_dir}/test_ha_captive_portal"
++    "${test_dir}/test_ha_captive_portal"
++    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
++        tests/test_ha_config.c main/ha_config.c main/ha_dashboard_model.c \
++        -o "${test_dir}/test_ha_config"
++    "${test_dir}/test_ha_config"
++    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
++        tests/test_ha_provisioning_protocol.c main/ha_provisioning_protocol.c \
++        -o "${test_dir}/test_ha_provisioning_protocol"
++    "${test_dir}/test_ha_provisioning_protocol"
++    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
++        tests/test_ha_ui_layout.c main/ha_ui_layout.c \
++        -o "${test_dir}/test_ha_ui_layout"
++    "${test_dir}/test_ha_ui_layout"
++    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
++        tests/test_fap_screenshot_protocol.c main/fap_screenshot_protocol.c \
++        -o "${test_dir}/test_fap_screenshot_protocol"
++    "${test_dir}/test_fap_screenshot_protocol"
++    if command -v node >/dev/null 2>&1; then
++        node --check web/provision/app.js
++    else
++        echo "WARN: node unavailable; skipped web/provision/app.js syntax check" >&2
++    fi
+     python3 tests/test_verify_firmware.py
+     rm -rf "${test_dir}"
+     echo "Host tests: PASS"

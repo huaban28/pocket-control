@@ -1,0 +1,38 @@
+{%- set ns=namespace(zone=none,inside=none,outside=none,extra=[]) -%}
+{%- for c in states.climate -%}
+{%- set n=(c.name~' '~c.entity_id)|lower|replace('_',' ') -%}
+{%- if 'main zone' in n or 'heat pump' in n or (ns.zone is none and states.climate|list|length == 1) -%}
+{%- set ns.zone=c -%}
+{%- endif -%}
+{%- endfor -%}
+{%- for s in states.sensor -%}
+{%- set n=(s.name~' '~s.entity_id)|lower|replace('_',' ')|replace('-',' ') -%}
+{%- if 'main zone' in n or 'heat pump' in n or 'odu status' in n -%}
+{%- set u=s.attributes.get('unit_of_measurement') or '' -%}
+{%- if 'outdoor temperature' in n or 'outside temperature' in n -%}
+{%- set ns.outside=[s.entity_id,'Outside',s.state,u] -%}
+{%- elif 'inside temperature' in n or 'indoor temperature' in n -%}
+{%- set ns.inside=[s.entity_id,'Inside',s.state,u] -%}
+{%- else -%}
+{%- set ns.extra=ns.extra+[[s.entity_id,s.name|replace('Main Zone ','')|truncate(26,true,''),s.state[:22],u]] -%}
+{%- endif -%}
+{%- endif -%}
+{%- endfor -%}
+{%- set rows=[] -%}
+{%- if ns.zone is not none -%}
+{%- set z=ns.zone -%}
+{%- set a=z.attributes -%}
+{%- set rows=[[z.entity_id,'Mode / activity',z.state,(a.get('hvac_action') or '')|string]] -%}
+{%- set u=ns.inside[3] if ns.inside else (a.get('temperature_unit') or '') -%}
+{%- if not ns.inside and a.get('current_temperature') is not none -%}
+{%- set ns.inside=[z.entity_id,'Inside',a.current_temperature|string,u] -%}
+{%- endif -%}
+{%- if a.get('target_temp_low') is not none and a.get('target_temp_high') is not none -%}
+{%- set rows=rows+[[z.entity_id,'Target range',a.target_temp_low~' - '~a.target_temp_high,u]] -%}
+{%- elif a.get('temperature') is not none -%}
+{%- set rows=rows+[[z.entity_id,'Target',a.temperature|string,u]] -%}
+{%- endif -%}
+{%- endif -%}
+{%- set rows=rows+([ns.inside] if ns.inside else [])+([ns.outside] if ns.outside else [])+ns.extra -%}
+{%- set i=OFFSET -%}
+PC1:{{ [rows|length,rows[i:i+4],now().strftime('%H:%M')]|tojson }}

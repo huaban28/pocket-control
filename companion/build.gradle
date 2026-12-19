@@ -1,0 +1,14 @@
+buildscript { repositories { google(); mavenCentral() }; dependencies { classpath 'com.android.tools.build:gradle:8.13.0' } }
+apply plugin: 'com.android.application'
+android {
+    namespace 'local.pocket.link'
+    compileSdk 36
+    defaultConfig { minSdk 33; targetSdk 35; versionCode 1; versionName "0.1" }
+}
+tasks.register('dashboard',Copy) {
+    from '../overview.jinja'
+    from 'rooms.json'
+    into 'src/main/assets'
+}
+preBuild.dependsOn dashboard
+repositories { google(); mavenCentral() }

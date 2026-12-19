@@ -1,0 +1,28 @@
+.DS_Store
+__pycache__/
+build/
+sdkconfig
+sdkconfig.old
+
+# Local output, credentials and hardware dumps
+*.log
+*.bin
+*.apk
+*.jks
+*.keystore
+*.pem
+*.key
+.env
+.env.*
+local.properties
+.gradle/
+.idea/
+private/
+passport-backup-*/
+# One-time workspace helpers and inactive PIN experiment
+/integrate-temp.py
+/patch_demo_temp.py
+/speed_update_tmp.py
+/src/main/control_pin.inc
+/src/main/control_session.h
+/test_pin.py
