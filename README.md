@@ -1,46 +1,304 @@
 # Pocket Control
 
-A Home Assistant remote for the FoloToy AI Passport (ESP32-C3) with an optional Android companion, Pocket Link. Local release v1.0.0. Based on the [AI Passport Home Assistant dashboard](https://github.com/anneviliu/ai-passport-home-assistant) and the board revision in [UPSTREAM](UPSTREAM). See the [original setup guide](UPSTREAM-README.md) for provisioning and attribution. The controls below supersede its dashboard instructions.
+**A pocket Home Assistant remote for the FoloToy AI Passport (ESP32-C3), with an optional Android companion, Pocket Link.**
+
+Pocket Control turns the AI Passport's small display and three physical buttons (Up / OK / Down) into a glanceable, room-by-room Home Assistant controller. Walk around the house and check lights, temperature, water flow, EV charging, and who is home — or toggle a light — without unlocking a phone or opening the Home Assistant app.
+
+It works two ways:
+
+- **Wi-Fi mode** — the Passport talks directly to Home Assistant on your local network.
+- **Phone mode (Pocket Link)** — when Wi-Fi is unavailable (or you are away from home), the Passport talks over Bluetooth LE to an Android phone, and the phone relays requests to Home Assistant through your Tailscale VPN.
+
+> **Status:** v1.0.0, source release. This repository contains the application overlay, the Android companion, templates, and tests — no prebuilt firmware or APK. You build both from source (see [Build from source](#build-from-source)). Build the firmware and companion from the same release so their Bluetooth protocol matches.
+
+Pocket Control is based on the [AI Passport Home Assistant dashboard](https://github.com/anneviliu/ai-passport-home-assistant) and the official [FoloToy AI Passport](https://github.com/folotoy/ai-passport) board project at the pinned revision in [UPSTREAM](UPSTREAM). The [original setup guide](UPSTREAM-README.md) covers browser provisioning and attribution; the dashboard behavior described here supersedes its dashboard instructions.
+
+## Highlights
+
+- **Four-card home overview** — lights on, outside (or inside) temperature, water flow (or people home), and EV charger status (or inside temperature), computed live by Home Assistant templates.
+- **21 room and system groups** — browse lights, switches, sensors, climate, media players, locks, covers, fans, and more, automatically classified by entity name. No per-entity configuration list to maintain.
+- **Real controls, not just readings** — toggle lights and switches from the device; a guarded gesture turns off **all** lights in the house.
+- **Heat-pump readings page** — mode/activity, target temperature or range, inside/outside temperature, and related sensors for a climate zone.
+- **Works away from home Wi-Fi** — Pocket Link relays over Bluetooth + Tailscale, and is also the automatic fallback when Wi-Fi fails at startup.
+- **Desktop simulator** — preview and click through the dashboard on your computer, with demo data or against your live Home Assistant, before flashing anything.
+- **No cloud account** — provisioning happens in the browser over encrypted Bluetooth; the device and phone talk only to *your* Home Assistant.
+
+## How it works
+
+```text
+Wi-Fi mode
+  AI Passport ── Wi-Fi (2.4 GHz) ──▶ Home Assistant REST + template API
+
+Phone mode
+  AI Passport ── Bluetooth LE ──▶ Android phone (Pocket Link)
+                                      │  Tailscale VPN
+                                      ▼
+                                  Home Assistant template API
+```
+
+The room lists and overview cards are not hard-coded entity lists. The firmware and companion send Home Assistant [Jinja templates](https://www.home-assistant.io/docs/configuration/templating/) to the `/api/template` endpoint; Home Assistant evaluates them against its current states and returns a small, bounded result (four rows at a time) that fits the Passport's display and memory. Classification is by keyword matching on entity IDs and friendly names — for example, anything with `kitchen` in its name lands in **Kitchen & Media Room**. Rename an entity in Home Assistant and it moves groups on the next refresh; nothing on the device changes.
+
+Bluetooth frames between the Passport and Pocket Link are sealed with a key derived from your Home Assistant token, which is why the phone must be given the **same** token as the Passport (see [Pocket Link](#pocket-link-android-companion)).
+
+## Requirements
+
+| Piece | Requirement |
+| --- | --- |
+| Device | FoloToy AI Passport (ESP32-C3), flashed with firmware built from this repo |
+| Home Assistant | A reachable instance (local URL or HTTPS) and a **long-lived access token** (Home Assistant → your profile → Security → Long-lived access tokens) |
+| Wi-Fi | 2.4 GHz network that can reach Home Assistant (ESP32-C3 has no 5 GHz radio) |
+| Provisioning | Current desktop or Android Chrome/Edge (Web Bluetooth over HTTPS; iPhone/iPad Safari cannot provision) |
+| Pocket Link (optional) | Android 13+ phone, Bluetooth on, Tailscale connected and routing to your Home Assistant host |
+| Building | ESP-IDF 5.5.3 for firmware; Android SDK 36 + JDK 17/21 + Gradle 8.13 for the companion; Python 3 with Jinja2 for templates/simulator |
+
+## Quick start
+
+### 1. Build and flash the firmware
+
+Follow [Build from source](#build-from-source) below. Check your board's actual partition table and keep a backup of the original firmware before installing anything (see [RELEASE.md](RELEASE.md)). Never flash an unverified merged image, and do not erase the whole device — the official project keeps device identity and a permanent Recovery path on it.
+
+### 2. Provision the Passport
+
+Open the provisioning page from the [original setup guide](UPSTREAM-README.md) in desktop/Android Chrome or Edge and connect to the device over Bluetooth. You will enter:
+
+- your 2.4 GHz Wi-Fi network and password,
+- your Home Assistant base URL (for example `http://homeassistant.local:8123` on a trusted LAN, or an HTTPS address),
+- a long-lived Home Assistant access token — treat it like a password; a device-specific token you can revoke is best,
+- up to four entity IDs (see the next step — this choice selects the dashboard mode).
+
+### 3. Choose a dashboard mode
+
+The first entity slot selects the mode:
+
+- **Room dashboard (recommended):** put exactly `sun.sun` in the first entity slot and leave the other three empty. (`sun.sun` is just a mode marker — the overview and rooms are then built from templates over all your entities.)
+- **Favorites mode:** put one to four real entity IDs in the slots, for example:
+
+  ```text
+  light.desk
+  switch.coffee_maker
+  sensor.living_room_temperature
+  binary_sensor.front_door
+  ```
+
+  Each becomes a card; lights and switches can be toggled, other domains are read-only. This is the original upstream dashboard behavior.
+
+### 4. Use it
+
+See [Daily use](#daily-use). Optionally set up [Pocket Link](#pocket-link-android-companion) for use away from home Wi-Fi.
 
 ## Daily use
 
-For the room dashboard configure only `sun.sun` in the first entity slot and leave the other three empty. Other configurations enter the original favorites mode. The dashboard uses templates to show lights, temperature, water or occupancy, and EV or indoor readings. Flume flow is retained. Leak and high-flow warnings are filtered on this display only.
+The room dashboard opens on the four-card overview. A typical overview looks like:
+
+| Card | Example | Meaning |
+| --- | --- | --- |
+| Lights | `3 on` | Number of lights currently on |
+| Outside | `51 °F` | Outdoor temperature (falls back to inside temperature) |
+| Water | `0.3 gal/min` | Current water flow if a Flume-style flow sensor is found; otherwise `Home · 2 people` |
+| EV | `Disconnected` | EV charger status/power if found; otherwise inside temperature |
+
+Flume flow is shown, but leak and high-flow warning flags are filtered out **on this display only** — your Home Assistant alerts and automations are unaffected.
+
+### Buttons
 
 | Gesture on the room dashboard | Result |
 | --- | --- |
 | Tap Up or Down | Select a card or row |
-| Tap OK on a card | Wi-Fi opens details. Bluetooth expands or collapses the card |
-| Hold Up | Open rooms, or go back one level |
-| Tap OK inside rooms | Open a room, toggle the selected light or switch immediately, or refresh a sensor |
-| Hold OK on Lights, then press OK | Turn off **all** HA lights. Either arrow cancels |
-| Hold OK on the fourth card | Restart into phone mode or return to Wi-Fi |
-| Hold Down on the dashboard | Request setup on restart |
+| Tap OK on a card | Wi-Fi mode: open details. Bluetooth mode: expand or collapse the card |
+| Hold Up | Open the room groups, or go back one level |
+| Tap OK inside rooms | Open a group, toggle the selected light/switch immediately, or refresh a sensor |
+| Hold OK on Lights, then press OK | Turn off **all** Home Assistant lights. Either arrow cancels |
+| Hold OK on the fourth card | Restart into phone mode, or return to Wi-Fi mode |
+| Hold Down on the dashboard | Request setup (provisioning) on restart |
 
-## Pocket Link
+### Room and system groups
 
-1. Connect your Android phone to Tailscale and enable Bluetooth. Verify Home Assistant works from the phone.
-2. Open Pocket Link. Use a trusted HTTPS origin or your own NAS Tailscale IPv4 address without a port. The IP option uses HTTP port 8123 through the VPN. The app checks for an active VPN but cannot verify its provider. Confirm the destination is routed by Tailscale.
-3. Enter the **same** long-lived HA token used by the Passport. Grant Nearby devices access, allow notifications for visibility, and tap Connect Passport. Keep the token private.
-4. Hold OK on card four to enter phone mode. This mode is also the fallback when Wi-Fi fails at startup. With the phone connected, hold Up for the 21 room groups. Heat Pump is a readings page.
-5. The foreground service continues when the app is minimized and retries after a disconnect. Stop link ends the session. Stopping it, restarting the phone or Android killing the process requires a new login.
+Hold Up to browse 21 groups. Entities are classified automatically by domain and by keywords in the entity ID / friendly name:
 
-There is no device PIN. Anyone holding a linked Passport can operate it. All Lights Off includes every light exposed to this HA account. If a command times out, check the actual state before pressing again. A lost reply can follow a successful command.
+`Lights on` · `People & phones` · `3D Printer` · `Water / Flume` · `Garage / EV` · `Heat Pump` · `PC` · `Media` · `Family Room` · `Living & Dining` · `Kitchen & Media Room` · `Master Suite` · `Hallway & Entry` · `Bedrooms` · `Office` · `Front Porch` · `NAS` · `Weather` · `All lights` · `Switches` · `Sensors`
 
-## Source and builds
+Examples of how naming drives classification:
 
-- `src/main` contains the application overlay. `patches/ai-passport-integration.patch` includes board integration and button timing. `scripts/install.sh` expects a **clean** checkout pinned to UPSTREAM. Keep your working board checkout separate.
-- `companion` is the native Android app. `web/provision` is the initial configuration page. `preview.py` runs the desktop simulator. `connect.py` opens the interactive HA picker.
-- Customize the room aliases in `rooms.py`, `firmware_rooms.py`, `overview.jinja` and `heat_pump.jinja`. Room groups and demo entities are examples. The default heat pump example is Main Zone. Use Python 3 with Jinja2. Run `python firmware_rooms.py` and `python generate_overview.py` from this directory after edits. Commit both generated headers and companion/rooms.json.
-- Run `bash scripts/install.sh ../passport-board` against the clean pinned board tree. Activate ESP-IDF 5.5.3 in that tree and run `./tools/validate.sh`. Check the board's actual partition table separately before any installation. See [release notes](RELEASE.md).
-- In `companion`, use Android SDK 36, JDK 17 or 21 and Gradle 8.13. Run `gradle assembleDebug`. The resulting debug APK is in build/outputs/apk/debug. Updates require the original signing key. Keep that key outside Git.
+| Entity | Lands in | Why |
+| --- | --- | --- |
+| `light.kitchen_main` ("Kitchen Main") | Kitchen & Media Room | name contains `kitchen` |
+| `light.master_bedroom` | Master Suite | `master` wins over the generic `bedroom` rule |
+| `sensor.flume_current_flow` | Water / Flume | `flume` |
+| `switch.office_fan` | Office | `office` |
+| `person.resident` | People & phones | `person` domain |
+| `climate.main_zone` | Heat Pump | `climate` domain |
+| `sensor.attic_temperature` | Other / Sensors | no keyword matches |
+
+Supported domains: `sensor`, `binary_sensor`, `switch`, `light`, `person`, `device_tracker`, `climate`, `media_player`, `number`, `humidifier`, `weather`, `fan`, `cover`, `lock`. Groups with no matching entities simply don't appear. The **Heat Pump** group is a readings page (mode, target, inside/outside, related sensors) rather than a thermostat control.
+
+## Pocket Link (Android companion)
+
+Pocket Link lets the Passport work wherever your phone has Tailscale connectivity — a hotel, the office, or just a dead Wi-Fi corner at home. Phone mode is also the fallback when Wi-Fi fails at startup.
+
+1. Connect your Android phone to Tailscale, enable Bluetooth, and verify Home Assistant works from the phone.
+2. Open Pocket Link and enter the destination: either a trusted HTTPS origin (for example `https://ha.example.net`) or your Home Assistant host's Tailscale IPv4 address with no port (for example `100.101.102.103`). The IP form uses HTTP port 8123 *through the VPN*. The app checks that a VPN is active but cannot verify which provider it is — confirm the destination is actually routed by Tailscale.
+3. Enter the **same** long-lived Home Assistant token used by the Passport. (Bluetooth frames are sealed with a token-derived key, so a different token will not pair.) Grant Nearby devices access, allow notifications so the foreground service stays visible, and tap **Connect Passport**. The token is kept in memory for the session only — it is not saved to disk, and the app excludes itself from Android backup.
+4. On the Passport, hold OK on the fourth card to enter phone mode. Once linked, hold Up for the room groups, exactly as in Wi-Fi mode.
+5. The foreground service keeps running when the app is minimized and retries after a disconnect. **Stop link** ends the session; stopping it, restarting the phone, or Android killing the process means logging in again.
+
+### Safety notes
+
+- There is **no device PIN**. Anyone holding a linked Passport can operate it, including All Lights Off, which covers every light exposed to that Home Assistant account. Use a dedicated HA user/token if you want to limit what the device can reach.
+- If a command times out, check the actual state before pressing again — a lost reply can follow a successful command, and a second press would toggle it back.
+- Keep the token private. If it ever appears in a chat, screenshot, or log, revoke it in Home Assistant and provision a new one.
+
+## Try it on your desktop first
+
+`preview.py` is a Tk simulator of the dashboard — handy for seeing the layout and classification before flashing:
+
+```sh
+python preview.py            # demo data, no Home Assistant needed
+```
+
+Demo mode includes sample lights, a printer, water flow, an EV charger, and a heat pump, so the overview and room groups are populated. Mouse clicks work, as do arrow keys, Enter, `H` (rooms/back), `R` (refresh), and `S` (setup).
+
+Against your live Home Assistant (HTTPS only, token prompted with hidden input):
+
+```sh
+python preview.py --live https://ha.example.net light.desk sensor.room_temp
+```
+
+`connect.py` goes further: it logs in (token kept in memory only), lists your light/switch/sensor/binary_sensor/climate entities, and lets you search and pick favorites or auto-pick them by section, then opens the simulator with the room overview:
+
+```sh
+python connect.py
+```
+
+## Customize for your home
+
+The shipped keywords and templates are examples tuned to one house; expect to adjust them. The pieces:
+
+| File | What to edit |
+| --- | --- |
+| `rooms.py` | `RULES` — group names and the keywords that classify entities into them (used by the simulator) |
+| `firmware_rooms.py` | Generates the firmware/companion room queries from `RULES`, plus NAS/Weather/All-lights/Switches/Sensors groups |
+| `overview.jinja` | The four overview cards: which sensors count as outside temperature, water flow, EV status, etc. |
+| `heat_pump.jinja` | The heat-pump readings page; the example zone is "Main Zone" |
+
+Example — add a nursery group and a keyword:
+
+```python
+# rooms.py
+RULES = {
+    "Nursery": ("nursery", "baby room"),
+    # ... existing rules; earlier rules win, so order matters
+}
+```
+
+After editing, regenerate the derived files and commit them together with your change:
+
+```sh
+python firmware_rooms.py    # writes src/main/room_queries.h and companion/rooms.json
+python generate_overview.py  # writes src/main/overview.h (and self-tests the template)
+```
+
+Then rebuild the firmware and companion from the same tree. Note the overview template looks for sensors whose names contain phrases like `outdoor temperature`, `flume … flow`, or `ev charger` / `emporia`; if your sensors are named differently, either rename them in Home Assistant or adjust `overview.jinja`.
+
+## Build from source
+
+### Firmware
+
+`src/main` is an application overlay on the official board project; `patches/ai-passport-integration.patch` carries the board integration and button timing. `scripts/install.sh` expects a **clean** checkout pinned to [UPSTREAM](UPSTREAM) and refuses a different commit or a dirty tree — keep your working board checkout separate.
+
+```sh
+git clone https://github.com/folotoy/ai-passport.git
+git -C ai-passport checkout aa5678cb25a1d02c75dbf5f64da77b104c17b79b
+
+git clone https://github.com/huaban28/pocket-control.git
+./pocket-control/scripts/install.sh ./ai-passport
+
+cd ai-passport
+# Activate ESP-IDF 5.5.3 in this shell first.
+./tools/validate.sh
+```
+
+Check the board's actual partition table separately before any installation, and read [RELEASE.md](RELEASE.md) — including the optional `check_slot.py`, which is specific to an 8 MiB ESP32-C3 with a 4 MiB factory slot at `0x10000`; other layouts need their own verification. Keep backups, configuration, and signing keys outside Git. Never commit a generated `sdkconfig` — it can contain your Wi-Fi password and Home Assistant token.
+
+### Android companion
+
+In `companion`, use Android SDK 36, JDK 17 or 21, and Gradle 8.13:
+
+```sh
+cd companion
+gradle assembleDebug
+# APK: build/outputs/apk/debug/
+```
+
+The companion requires Android API 33+. Updates must be signed with the original signing key, so keep that key safe and outside Git.
+
+### Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/main/` | Firmware application overlay: dashboard, rooms, provisioning, captive portal, UI/theme, fonts, screenshot protocol |
+| `patches/` | Integration patch applied to the pinned upstream board tree |
+| `companion/` | Pocket Link Android app (native Java, no third-party dependencies) |
+| `web/provision/` | Browser provisioning page source |
+| `rooms.py`, `firmware_rooms.py` | Room classification rules and query generation |
+| `overview.jinja`, `heat_pump.jinja` | Home Assistant templates for the overview cards and heat-pump page |
+| `preview.py`, `connect.py`, `picker.py`, `screens.py`, `sections.py` | Desktop simulator and entity picker |
+| `tests/`, `test_*.py`, `companion/test/` | Host-side C, Python, and Java tests |
+| `scripts/install.sh` | Installs the overlay into a clean pinned upstream checkout |
+| `UPSTREAM`, `UPSTREAM-README.md` | Pinned upstream revision and the original setup guide |
+| `RELEASE.md` | Release notes, hardware compatibility, limitations |
 
 ## Verification
 
-Run `python test_templates.py`, `python test_heat.py` and the desktop test scripts from this directory. Desktop tests need Tk. The Windows native checks use Zig at ../pocket-tools/ziglang/zig.exe and the provider test uses cJSON at ../idf553/components/json/cJSON. Run check_host.py, test_native.py, test_overview_keys.py and test_ha_probe.py. For Android run these from companion.
+Python tests (from the repository root; desktop/UI tests need Tk, templates need Jinja2):
+
+```sh
+python test_templates.py
+python test_heat.py
+python test_rooms.py
+python test_sections.py
+python test_picker.py
+python test_screens.py
+python test_preview.py
+```
+
+Native/host checks: `check_host.py` compiles and runs the C tests in `tests/`; `test_native.py` and `test_overview_keys.py` host-test the device key handler and overview logic; `test_ha_probe.py` tests the Home Assistant provider preflight. The Windows-oriented scripts expect Zig at `../pocket-tools/ziglang/zig.exe`, and the provider test expects cJSON at `../idf553/components/json/cJSON` — adjust paths for your machine.
+
+Android wire-protocol test (from `companion`):
 
 ```sh
 javac -d build/test src/main/java/local/pocket/link/Wire.java test/WireTest.java
 java -cp build/test local.pocket.link.WireTest
 ```
 
-MIT license. Retain the original notices in LICENSE.
+## Troubleshooting
+
+| Symptom | Likely cause / fix |
+| --- | --- |
+| Dashboard shows four favorite cards instead of rooms | First entity slot isn't exactly `sun.sun`, or the other slots aren't empty. Re-provision. |
+| A room group is missing | No entities matched its keywords. Check entity names against `RULES` in `rooms.py`, or rename entities in Home Assistant. |
+| Overview card shows the fallback (e.g. people instead of water) | No sensor name matched the template's phrases. Rename the sensor or edit `overview.jinja` and regenerate. |
+| Pocket Link won't pair | Token differs from the Passport's, Bluetooth/Nearby-devices permission denied, or the Passport isn't in phone mode (hold OK on card four). |
+| Pocket Link connects but data fails | Tailscale not routing to the HA host, wrong IP/HTTPS origin, or revoked token. Verify Home Assistant loads from the phone first. |
+| Provisioning page can't see the device | Use desktop/Android Chrome or Edge over HTTPS; iOS Safari has no Web Bluetooth. Hold Down on the dashboard to request setup on restart. |
+| Hotel/office Wi-Fi blocks the device | Captive-portal guidance is built in; if the network still blocks it, use Pocket Link over Tailscale instead. |
+| A toggle seems to do nothing, then flips twice | The first command succeeded but its reply was lost. Check actual state before pressing again. |
+
+## Privacy and security
+
+- Provisioning data travels directly from the browser to the nearby device over an encrypted Bluetooth session; there is no credential backend, and the page does not retain your Wi-Fi password or token in web storage.
+- Saved device settings are **not** protected by encrypted local storage: physical access to the Passport should be treated as access to its Wi-Fi password and Home Assistant token. Use a dedicated, revocable token, ideally for a limited HA user.
+- Pocket Link keeps the token in memory for the session only and opts out of Android backup.
+- HTTP to Home Assistant sends the token unencrypted; the companion only allows plain HTTP to a Tailscale-range IP (inside the VPN) and otherwise requires HTTPS. On the device, prefer HTTPS or a trusted LAN.
+- Classification and templates run against your own Home Assistant; nothing is sent to a third-party cloud.
+
+## Limitations
+
+- Source-only release: no prebuilt firmware/APK, and flashing is at your own risk — verify your partition table and keep a backup.
+- Background delivery in phone mode requires the Android foreground service and a live network route to Home Assistant; long-running battery use and roaming have not been soak-tested.
+- The heat-pump page is readings-only; there is no thermostat control from the device.
+- Keyword classification is heuristic — unusual entity names may land in the wrong group until renamed or the rules are adjusted.
+- Verify equipment state after any interrupted operation.
+
+## Upstream and license
+
+Built on the [AI Passport Home Assistant dashboard](https://github.com/anneviliu/ai-passport-home-assistant) and the official [FoloToy AI Passport](https://github.com/folotoy/ai-passport) project at the commit recorded in [UPSTREAM](UPSTREAM). MIT license — retain the original notices in [LICENSE](LICENSE). The bundled Source Han Sans subset retains its included Open Font License notice in `src/main/fonts/`.
