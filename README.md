@@ -9,7 +9,7 @@ It works two ways:
 - **Wi-Fi mode** — the Passport talks directly to Home Assistant on your local network.
 - **Phone mode (Pocket Link)** — when Wi-Fi is unavailable (or you are away from home), the Passport talks over Bluetooth LE to an Android phone, and the phone relays requests to Home Assistant through your Tailscale VPN.
 
-> **Status:** v1.1.0, source release. New in v1.1.0: battery-saving mode and two independent Passport links in Pocket Link (Pocket Link 0.2). This repository contains the application overlay, the Android companion, templates, and tests — no prebuilt firmware or APK. You build both from source (see [Build from source](#build-from-source)). Build the firmware and companion from the same release so their Bluetooth protocol matches.
+> **Status:** v1.2.0, source release. New in v1.2.0: encrypted token storage, automatic reconnection, and eight-second Bluetooth-to-Wi-Fi fallback in Pocket Link 0.3 (v1.1.0 added battery-saving mode and two independent Passport links). This repository contains the application overlay, the Android companion, templates, and tests — no prebuilt firmware or APK. You build both from source (see [Build from source](#build-from-source)). Build the firmware and companion from the same release so their Bluetooth protocol matches.
 
 Pocket Control is based on the [AI Passport Home Assistant dashboard](https://github.com/anneviliu/ai-passport-home-assistant) and the official [FoloToy AI Passport](https://github.com/folotoy/ai-passport) board project at the pinned revision in [UPSTREAM](UPSTREAM). The [original setup guide](UPSTREAM-README.md) covers browser provisioning and attribution; the dashboard behavior described here supersedes its dashboard instructions.
 
@@ -38,6 +38,7 @@ Pocket Control is based on the [AI Passport Home Assistant dashboard](https://gi
 - **Real controls, not just readings** — toggle lights and switches from the device; a guarded gesture turns off **all** lights in the house.
 - **Heat-pump readings page** — mode/activity, target temperature or range, inside/outside temperature, and related sensors for a climate zone.
 - **Works away from home Wi-Fi** — Pocket Link relays over Bluetooth + Tailscale, and is also the automatic fallback when Wi-Fi fails at startup.
+- **Remembered, encrypted** — optional token storage encrypted with an Android Keystore key in the app's no-backup directory, bound to the server address; interrupted sessions reconnect automatically, and a Passport whose Bluetooth link stays down for eight seconds falls back to its saved Wi-Fi network.
 - **Two Passports, one phone** — Pocket Link maintains two independent Bluetooth links to the same Home Assistant server, each Passport with its own token (or a shared one), custom name, and pause/resume/reconnect.
 - **Battery mode** — dims to 10% after 30 seconds, backlight off at 2 minutes, deep sleep at 15 minutes; tap Up to wake. A USB data host or manual stay-awake keeps it visible.
 - **Desktop simulator** — preview and click through the dashboard on your computer, with demo data or against your live Home Assistant, before flashing anything.
@@ -164,13 +165,17 @@ Pocket Link lets the Passport work wherever your phone has Tailscale connectivit
 
 1. Connect your Android phone to Tailscale, enable Bluetooth, and verify Home Assistant works from the phone.
 2. Open Pocket Link and enter the destination: either a trusted HTTPS origin (for example `https://ha.example.net`) or your Home Assistant host's Tailscale IPv4 address with no port (for example `100.101.102.103`). The IP form uses HTTP port 8123 *through the VPN*. The app checks that a VPN is active but cannot verify which provider it is — confirm the destination is actually routed by Tailscale.
-3. Enter the **same** long-lived Home Assistant token used by the first Passport. (Bluetooth frames are sealed with a token-derived key, so a different token will not pair.) For a second Passport, enter its token if it differs, or leave the second field blank to reuse the first. Both devices use one Home Assistant server. Grant Nearby devices access, allow notifications so the foreground service stays visible, and tap **Connect Passports**. Tokens are kept in memory for the session only — not saved to disk — and the app excludes itself from Android backup.
+3. Enter the **same** long-lived Home Assistant token used by the first Passport. (Bluetooth frames are sealed with a token-derived key, so a different token will not pair.) For a second Passport, enter its token if it differs, or leave the second field blank to reuse the first. Both devices use one Home Assistant server. Grant Nearby devices access, allow notifications so the foreground service stays visible, and tap **Connect Passports**. With **Remember tokens** enabled, tokens are encrypted using an Android Keystore key and stored in the app's no-backup directory, bound to the server address; without it, tokens stay in memory for the session only. The app excludes itself from Android backup either way.
 4. On each Passport, hold OK on the fourth card to enter phone mode. Once linked, hold Up for the room groups, exactly as in Wi-Fi mode.
-5. The foreground service keeps running when the app is minimized and retries after a disconnect. Pause and Resume work independently per Passport; **Stop all links** ends the session. Stopping it, restarting the phone, or Android killing the process means logging in again.
+5. The foreground service keeps running when the app is minimized and retries after a disconnect. Pause and Resume work independently per Passport; **Stop all links** ends the session. When saved tokens are available, tap **Connect Passports** to restart without typing them again; reopening the app after an interrupted active session resumes it automatically, while an intentional stop is respected.
+
+### Bluetooth disconnects
+
+After an established Bluetooth link has been disconnected for eight seconds, that Passport restarts and tries its saved Wi-Fi network; an earlier reconnection cancels the restart. This includes Pause, Stop all links, and loss of radio contact — initial phone pairing does not time out. If Wi-Fi is unavailable at startup, the device returns to waiting for Bluetooth; Wi-Fi without a responsive Home Assistant server can still report an HA error. Hold OK on the fourth dashboard card to re-enter phone mode. Update both Passports for the new timeout behavior, keeping each device's own partition layout and HA settings.
 
 ### Two Passports
 
-Provision each Passport separately before connecting. For initial naming, put one in phone mode, wait for its status to show a delivered dashboard, then choose Rename; repeat with the second. With separate tokens the app can match each device even if the second connects first; with a shared token, the first device discovered gets the first available slot. The app stores only the Home Assistant address, device identifiers, and names in app-private preferences — tokens stay in memory. Stop all links to forget an individual assignment. A single filtered Bluetooth scanner manages both devices, and both dashboards can be delivered simultaneously.
+Provision each Passport separately before connecting. For initial naming, put one in phone mode, wait for its status to show a delivered dashboard, then choose Rename; repeat with the second. With separate tokens the app can match each device even if the second connects first; with a shared token, the first device discovered gets the first available slot. The app keeps the Home Assistant address, device identifiers, and names in app-private preferences. With Remember tokens enabled, the encrypted token record is bound to the server address — anyone with access to the unlocked phone can start the link. After stopping, leave fields blank to reuse saved values, enter replacements to change them, or tap **Delete saved tokens**; to switch servers, delete the old tokens first. Without Remember tokens, stopping ends access until the tokens are entered again. Stop all links to forget an individual assignment. A single filtered Bluetooth scanner manages both devices, and both dashboards can be delivered simultaneously.
 
 ### Safety notes
 
@@ -291,16 +296,18 @@ python test_picker.py
 python test_screens.py
 python test_preview.py
 python test_power.py
+python test_link_timeout.py
 ```
 
-Native/host checks: `check_host.py` compiles and runs the C tests in `tests/`; `test_native.py`, `test_overview_keys.py`, and `test_power.py` host-test the device key handler, overview logic, and battery timer/sleep worker; `test_ha_probe.py` tests the Home Assistant provider preflight. The Windows-oriented scripts expect Zig at `../pocket-tools/ziglang/zig.exe`, and the provider test expects cJSON at `../idf553/components/json/cJSON` — adjust paths for your machine.
+Native/host checks: `check_host.py` compiles and runs the C tests in `tests/`; `test_native.py`, `test_overview_keys.py`, `test_power.py`, and `test_link_timeout.py` host-test the device key handler, overview logic, battery timer/sleep worker, and Bluetooth-to-Wi-Fi fallback timing; `test_ha_probe.py` tests the Home Assistant provider preflight. The Windows-oriented scripts expect Zig at `../pocket-tools/ziglang/zig.exe`, and the provider test expects cJSON at `../idf553/components/json/cJSON` — adjust paths for your machine.
 
 Android wire-protocol and two-device routing tests (from `companion`):
 
 ```sh
-javac -d build/test src/main/java/local/pocket/link/Wire.java src/main/java/local/pocket/link/Links.java test/WireTest.java test/LinksTest.java
+javac -d build/test src/main/java/local/pocket/link/Wire.java src/main/java/local/pocket/link/Links.java src/main/java/local/pocket/link/SavedPair.java test/WireTest.java test/LinksTest.java test/SavedPairTest.java
 java -cp build/test local.pocket.link.WireTest
 java -cp build/test local.pocket.link.LinksTest
+java -cp build/test local.pocket.link.SavedPairTest
 ```
 
 ## Troubleshooting
@@ -320,14 +327,14 @@ java -cp build/test local.pocket.link.LinksTest
 
 - Provisioning data travels directly from the browser to the nearby device over an encrypted Bluetooth session; there is no credential backend, and the page does not retain your Wi-Fi password or token in web storage.
 - Saved device settings are **not** protected by encrypted local storage: physical access to the Passport should be treated as access to its Wi-Fi password and Home Assistant token. Use a dedicated, revocable token, ideally for a limited HA user.
-- Pocket Link keeps tokens in memory for the session only and opts out of Android backup; it stores only the Home Assistant address, device identifiers, and custom names in app-private preferences.
+- Pocket Link opts out of Android backup. Without Remember tokens, tokens stay in memory for the session only; with it, they are stored encrypted (Android Keystore key) in the no-backup directory, bound to the server address — anyone with the unlocked phone can start the link, so use Delete saved tokens before handing the phone over. The Home Assistant address, device identifiers, and custom names live in app-private preferences.
 - HTTP to Home Assistant sends the token unencrypted; the companion only allows plain HTTP to a Tailscale-range IP (inside the VPN) and otherwise requires HTTPS. On the device, prefer HTTPS or a trusted LAN.
 - Classification and templates run against your own Home Assistant; nothing is sent to a third-party cloud.
 
 ## Limitations
 
 - Source-only release: no prebuilt firmware/APK, and flashing is at your own risk — verify your partition table and keep a backup.
-- Background delivery in phone mode requires the Android foreground service and a live network route to Home Assistant. Both dashboards delivering simultaneously, automatic reconnection, and USB stay-awake were observed on real hardware; physical deep-sleep wake on battery, battery life, and extended roaming remain unverified.
+- Background delivery in phone mode requires the Android foreground service and a live network route to Home Assistant. Both dashboards delivering simultaneously, automatic reconnection, Bluetooth recovery from a short dropout, and USB stay-awake were observed on real hardware; the eight-second fallback was tested with simulated timing, and a full on-device credential restore, a sustained Bluetooth dropout, physical deep-sleep wake on battery, battery life, and extended roaming remain unverified.
 - The heat-pump page is readings-only; there is no thermostat control from the device.
 - Keyword classification is heuristic — unusual entity names may land in the wrong group until renamed or the rules are adjusted.
 - Verify equipment state after any interrupted operation.

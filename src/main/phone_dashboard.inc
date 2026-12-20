@@ -24,6 +24,13 @@ static char link_plain[1509];
 static ha_action_t active_job,received_job;
 static TickType_t dashboard_at,request_at;
 static atomic_uint connection_epoch;
+// A zero timestamp means initial pairing or connected. Only start the grace
+// period after an actual disconnect, never just because no phone is nearby.
+static atomic_uint lost_at;
+static bool wifi_due(uint32_t now,uint32_t lost,uint32_t grace)
+{
+    return lost!=0 && (uint32_t)(now-lost)>=grace;
+}
 static unsigned received_epoch;
 static atomic_bool processing;
 
@@ -129,7 +136,15 @@ static void link_advertise(void)
 }
 static int link_event(struct ble_gap_event *ev,void *arg)
 {
-    if (ev->type==BLE_GAP_EVENT_CONNECT && !ev->connect.status) ESP_LOGI(TAG,"Phone link connected");
+    if (ev->type==BLE_GAP_EVENT_CONNECT && !ev->connect.status) {
+        atomic_store(&lost_at,0);
+        ESP_LOGI(TAG,"Phone link connected");
+    }
+    if (ev->type==BLE_GAP_EVENT_DISCONNECT) {
+        uint32_t now=xTaskGetTickCount();
+        atomic_store(&lost_at,now ? now : UINT32_MAX);
+        ESP_LOGI(TAG,"Phone disconnected, checking again in 8 seconds");
+    }
     if (ev->type==BLE_GAP_EVENT_DISCONNECT ||
         (ev->type==BLE_GAP_EVENT_CONNECT && ev->connect.status)) {
         link_ready=authenticated=false;
@@ -163,13 +178,26 @@ static void phone_dashboard(char *response)
         ble_gatts_count_cfg(link_services) || ble_gatts_add_svcs(link_services)) goto fail;
     ble_hs_cfg.sync_cb=link_advertise;
     post_status(HA_STATUS_LINK_WAIT);
+    atomic_store(&lost_at,0);
     nimble_port_freertos_init(link_host);
+    TickType_t last_reply=xTaskGetTickCount();
     for (;;) {
         if (xEventGroupGetBits(s_network_events)&HA_STOP_BIT) esp_restart();
-        if (xQueueReceive(link_inbox,response,pdMS_TO_TICKS(35000))!=pdTRUE) {
-            post_status(HA_STATUS_LINK_WAIT);
+        uint32_t lost=atomic_load(&lost_at);
+        if (wifi_due(xTaskGetTickCount(),lost,pdMS_TO_TICKS(8000)) &&
+            atomic_compare_exchange_strong(&lost_at,&lost,0)) {
+            ESP_LOGI(TAG,"Bluetooth timeout, returning to Wi-Fi");
+            xQueueReset(s_action_queue);
+            esp_restart();
+        }
+        if (xQueueReceive(link_inbox,response,pdMS_TO_TICKS(250))!=pdTRUE) {
+            if (xTaskGetTickCount()-last_reply>=pdMS_TO_TICKS(35000)) {
+                post_status(HA_STATUS_LINK_WAIT);
+                last_reply=xTaskGetTickCount();
+            }
             continue;
         }
+        last_reply=xTaskGetTickCount();
         if (received_epoch==atomic_load(&connection_epoch)) {
             if (received_job.kind==HA_ACTION_ROOM) {
                 room_receive(&received_job,response,true);

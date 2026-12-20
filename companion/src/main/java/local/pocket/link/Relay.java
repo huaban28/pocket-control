@@ -36,9 +36,25 @@ public class Relay extends Service {
     private boolean running;
     private android.content.SharedPreferences prefs;
 
+    // Pass credentials in-process only. The service intent carries no tokens.
+    private static String[] pending;
+    static synchronized void prepare(String url,String first,String second){
+        cancelPending();
+        pending=new String[]{url,first,second};
+    }
+    static synchronized void cancelPending(){
+        if(pending!=null)Arrays.fill(pending,null);
+        pending=null;
+    }
+    private static synchronized String[] consume(){
+        String[] pair=pending;
+        pending=null;
+        return pair;
+    }
     public IBinder onBind(Intent i){return null;}
     public int onStartCommand(Intent i,int flags,int id){
         if(active){
+            cancelPending();
             int slot=i.getIntExtra("toggle",-1);
             if(slot>=0 && slot<Links.COUNT){
                 paused[slot]=!paused[slot];
@@ -49,7 +65,8 @@ public class Relay extends Service {
             }
             return START_NOT_STICKY;
         }
-        if(!i.hasExtra("key")){stopSelf();return START_NOT_STICKY;}
+        String[] credentials=consume();
+        if(credentials==null){stopSelf();return START_NOT_STICKY;}
         NotificationManager nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("link","Passport link",NotificationManager.IMPORTANCE_LOW));
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,Main.class),PendingIntent.FLAG_IMMUTABLE);
@@ -57,9 +74,10 @@ public class Relay extends Service {
             .setContentTitle("Pocket Link").setContentText("Managing Passports. Tap to view or pause a link.")
             .setContentIntent(open).setOngoing(true).build());
         try{
-            endpoint=new URL(i.getStringExtra("url"));
-            tokens[0]=i.getStringExtra("key");
-            tokens[1]=i.getStringExtra("second");
+            endpoint=new URL(credentials[0]);
+            tokens[0]=credentials[1];
+            tokens[1]=credentials[2];
+            Arrays.fill(credentials,null);
             if(tokens[1]==null || tokens[1].isEmpty())tokens[1]=tokens[0];
             prefs=getSharedPreferences("passports",MODE_PRIVATE);
             links=new Links<>(prefs.getString("id0",null),prefs.getString("id1",null));

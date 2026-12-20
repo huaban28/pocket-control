@@ -1,16 +1,17 @@
-# Pocket Control v1.1.0
+# Pocket Control v1.2.0
 
-This release pairs the ESP32-C3 dashboard with Pocket Link 0.2 for Android 13 or later. See [README](README.md) for provisioning, controls, builds and tests.
+Pocket Link 0.3 for Android 13 or later supports two Passports connected to one Home Assistant server. See [README](README.md) for provisioning, controls, builds and tests.
 
 ## Changes
 
-- One phone can maintain two Bluetooth links to the same Home Assistant server. Each Passport may have its own token. Names, pause, resume and reconnection work independently.
-- Battery mode dims to 10% after 30 seconds, switches off the backlight after 2 minutes and requests deep sleep after 15 minutes. Tap UP to wake. A USB data host or the manual stay-awake option keeps the dashboard visible.
-- When upgrading an existing ESP-IDF build directory, check that CONFIG_HA_DIM_BRIGHTNESS is 10 and CONFIG_HA_DIM_AFTER_SECONDS is 30. Saved sdkconfig values can override new defaults.
+- Remember tokens stores an encrypted pair in the phone's no-backup directory using an Android Keystore key. Tokens are tied to the server address. Stop the links to replace or delete them.
+- Reopening an interrupted active session can reconnect automatically. After an intentional stop, tap Connect Passports to reconnect with saved credentials.
+- Each Passport tries Wi-Fi after eight seconds of continuous Bluetooth disconnection. A faster reconnection cancels the restart. Initial pairing has no deadline. If the saved network is unavailable, the Passport can return to phone mode.
+- Update both Passports for the new timeout behavior. Keep each device's own partition layout and HA settings.
 
 ## Verification and limitations
 
-The deployed builds delivered both dashboards simultaneously and returned room data over Bluetooth. Automatic reconnection and USB stay-awake were observed. Host tests cover timer transitions, command handling, token isolation, connection order, stale callbacks and retries. Physical deep-sleep wake on battery, battery life and extended roaming remain unverified. Control tests used mocks.
+Both devices booted and refreshed their dashboards. Bluetooth delivery and recovery from a short dropout were observed. The eight-second fallback was tested with simulated timing. Host tests covered shared and separate credentials, server binding and key mismatch. The encrypted file was present on the phone. A full on-device credential restore and a sustained Bluetooth dropout were not independently verified. Physical deep-sleep wake and battery life remain unverified.
 
 ## Backup and recovery
 
