@@ -10,6 +10,12 @@
 #include "ha_ui_theme.h"
 #include "overview.h"
 #include <stdatomic.h>
+#include "esp_sleep.h"
+#include "esp_attr.h"
+#include "esp_system.h"
+#include "driver/gpio.h"
+#include "driver/usb_serial_jtag.h"
+#include "power_policy.h"
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -149,6 +155,12 @@ static unsigned s_loaded_count;
 static unsigned s_battery_tick;
 static unsigned s_idle_seconds;
 static bool s_dimmed, phone_focus;
+static bool stay_awake, wake_guard;
+static unsigned brightness=100;
+static atomic_bool sleep_pending;
+static RTC_NOINIT_ATTR volatile uint32_t phone_boot;
+#define PHONE_BOOT_MAGIC 0x50484F4Eu
+#define KEY_GPIO GPIO_NUM_0
 static bool s_config_truncated;
 static bool use_overview;
 static lv_obj_t *dash_hint;
@@ -330,7 +342,7 @@ static void render_status(void)
     case HA_STATUS_LINK_WAIT:
     case HA_STATUS_LINK_LIVE:
     case HA_STATUS_LINK_ERROR:
-        lv_label_set_text(dash_hint,s_selection==3 ? "Hold OK: Wi-Fi" : !s_selection ? "Hold OK: all lights off" : phone_focus ? "OK grid   Hold UP rooms" : "OK zoom   Hold UP rooms");
+        lv_label_set_text(dash_hint,s_selection==1 ? (stay_awake ? "Hold OK: battery mode" : "Hold OK: stay awake") : s_selection==3 ? "Hold OK: Wi-Fi" : !s_selection ? "Hold OK: all lights off" : phone_focus ? "OK grid   Hold UP rooms" : "OK zoom   Hold UP rooms");
         text=s_status==HA_STATUS_LINK_WAIT ? "Open Pocket Link" :
              s_status==HA_STATUS_LINK_LIVE ? "Bluetooth   Hold UP rooms" : "Bluetooth failed";
         break;
@@ -483,17 +495,46 @@ static void ui_tick(lv_timer_t *timer)
     }
 }
 
-// The dashboard remains network-connected, but the LCD is dimmed after idle
-// time because the backlight dominates wearable standby power.
+// All three keys pull the same externally biased ADC node low. UP is
+// the strongest pull-down. Do not allocate another ADC unit for wake.
+static void sleep_worker(void *unused)
+{
+    vTaskDelay(pdMS_TO_TICKS(100));
+    if (atomic_load(&sleep_pending) && !usb_serial_jtag_is_connected() &&
+        bsp_button_read_mv()>1900 && gpio_input_enable(KEY_GPIO)==ESP_OK &&
+        esp_deep_sleep_enable_gpio_wakeup(1ULL<<KEY_GPIO,ESP_GPIO_WAKEUP_GPIO_LOW)==ESP_OK) {
+        if (atomic_load(&sleep_pending) && !usb_serial_jtag_is_connected()) {
+            esp_deep_sleep_start();
+        }
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+    }
+    atomic_store(&sleep_pending,false);
+    vTaskDelete(NULL);
+}
+
 static void power_tick(lv_timer_t *timer)
 {
     (void)timer;
-    if (s_dimmed) return;
-    s_idle_seconds++;
-    if (s_idle_seconds >= CONFIG_HA_DIM_AFTER_SECONDS) {
-        bsp_display_backlight(CONFIG_HA_DIM_BRIGHTNESS);
-        s_dimmed = true;
+    bool host=usb_serial_jtag_is_connected();
+    if (wake_guard && bsp_button_read_mv()>1900) wake_guard=false;
+    unsigned before=s_idle_seconds;
+    s_idle_seconds=power_idle_next(before,host,stay_awake);
+    unsigned level=power_brightness(s_idle_seconds,CONFIG_HA_DIM_AFTER_SECONDS,CONFIG_HA_DIM_BRIGHTNESS);
+    if (level!=brightness) {
+        bsp_display_backlight(level);
+        brightness=level;
+        s_dimmed=level<100;
     }
+    static unsigned reports;
+    if (++reports==2 || reports==33 || (level==0 && before==119))
+        ESP_LOGI(TAG,"Power usb=%d level=%u idle=%u",host,level,s_idle_seconds);
+    if (s_idle_seconds<POWER_SLEEP_SEC || off_busy() || wake_guard ||
+        atomic_load(&sleep_pending)) return;
+    phone_boot=(s_status==HA_STATUS_LINK_WAIT || s_status==HA_STATUS_LINK_LIVE ||
+                s_status==HA_STATUS_LINK_ERROR) ? PHONE_BOOT_MAGIC : 0;
+    atomic_store(&sleep_pending,true);
+    if (xTaskCreate(sleep_worker,"ha_sleep",3072,NULL,4,NULL)!=pdPASS)
+        atomic_store(&sleep_pending,false);
 }
 
 static void post_status(ha_status_t status)
@@ -1175,10 +1216,7 @@ static void close_phone_rooms(void)
     if (overlay) lv_obj_add_flag(overlay,LV_OBJ_FLAG_HIDDEN);
 }
 #include "phone_dashboard.inc"
-#include "esp_attr.h"
-// A one-shot software restart avoids waiting for HTTP or tearing down a live radio.
-static RTC_NOINIT_ATTR volatile uint32_t phone_boot;
-#define PHONE_BOOT_MAGIC 0x50484F4Eu
+// Switch modes without waiting for an HTTP request to finish.
 static void phone_restart(void *unused)
 {
     vTaskDelay(pdMS_TO_TICKS(450));
@@ -1205,7 +1243,8 @@ static void network_task(void *argument)
         goto done;
     }
 
-    bool force_phone=esp_reset_reason()==ESP_RST_SW && phone_boot==PHONE_BOOT_MAGIC;
+    bool force_phone=(esp_reset_reason()==ESP_RST_SW || esp_reset_reason()==ESP_RST_DEEPSLEEP)
+                     && phone_boot==PHONE_BOOT_MAGIC;
     phone_boot=0;
     if (use_overview && force_phone) {
         phone_dashboard(response);
@@ -1367,6 +1406,10 @@ void home_assistant_app_start(const ha_config_t *config)
     memset(&s_config, 0, sizeof(s_config));
     if (config) memcpy(&s_config, config, sizeof(s_config));
     load_entity_config();
+    stay_awake=false;
+    brightness=100;
+    wake_guard=esp_reset_reason()==ESP_RST_DEEPSLEEP;
+    if (wake_guard) gpio_hold_dis(KEY_GPIO);
     s_selection = 0;
     phone_focus=false;
     s_loaded_count = 0;
@@ -1470,6 +1513,7 @@ void home_assistant_app_stop(void)
         lv_timer_delete(s_ui_timer);
         s_ui_timer = NULL;
     }
+    atomic_store(&sleep_pending,false);
     if (s_power_timer) {
         lv_timer_delete(s_power_timer);
         s_power_timer = NULL;
@@ -1543,16 +1587,26 @@ bool home_assistant_app_key(bsp_btn_t btn, bsp_btn_ev_t event)
         return false;
     }
 
+    atomic_store(&sleep_pending,false);
     s_idle_seconds = 0;
+    if (wake_guard) return false;
     if (s_dimmed) {
+        bool was_dark=brightness==0;
+        brightness=100;
         bsp_display_backlight(100);
         s_dimmed = false;
-        if (event!=BSP_BTN_CLICK || (btn!=BSP_BTN_UP && btn!=BSP_BTN_DOWN) ||
+        if (was_dark || event!=BSP_BTN_CLICK || (btn!=BSP_BTN_UP && btn!=BSP_BTN_DOWN) ||
             (s_status!=HA_STATUS_LINK_LIVE && s_status!=HA_STATUS_LINK_WAIT && s_status!=HA_STATUS_LINK_ERROR))
             return false;
     }
     bool phone=s_status==HA_STATUS_LINK_WAIT || s_status==HA_STATUS_LINK_LIVE || s_status==HA_STATUS_LINK_ERROR;
     bool live=s_status==HA_STATUS_LINK_LIVE;
+    if (use_overview && view==FAVORITES && !confirm_ticks && s_selection==1 &&
+        btn==BSP_BTN_OK && event==BSP_BTN_LONG) {
+        stay_awake=!stay_awake;
+        lv_label_set_text(dash_hint,stay_awake ? "Stay awake ON" : "Battery mode ON");
+        return false;
+    }
     if (phone && !confirm_ticks) {
         if (view!=FAVORITES || (event==BSP_BTN_LONG && btn==BSP_BTN_UP && live)) {
             if (live) room_key(btn,event);
@@ -1619,7 +1673,7 @@ bool home_assistant_app_key(bsp_btn_t btn, bsp_btn_ev_t event)
     if (btn == BSP_BTN_DOWN) s_selection = ha_selection_move(s_selection, s_entity_count, 1);
     if (previous != s_selection) {
         if (use_overview) lv_label_set_text(dash_hint,s_selection==0 ?
-            "Hold OK: all lights off" : s_selection==3 ? "Hold OK: phone link" : "Hold OK: refresh");
+            "Hold OK: all lights off" : s_selection==1 ? (stay_awake ? "Hold OK: battery mode" : "Hold OK: stay awake") : s_selection==3 ? "Hold OK: phone link" : "Hold OK: refresh");
         render_row(previous);
         render_row(s_selection);
     }

@@ -7,15 +7,15 @@ RULES = {
     "Garage · EV": ("emporia","ev charger"),
     "Heat Pump": ("main zone","heat pump","odu status"),
     "PC": ("pc","wake pc","waker"),
-    "Media": ("samsung","the frame","media player"),
-    "Family Room": ("family room","family area"),
+    "Media": ("samsung","the frame","bedroom clock"),
+    "Family Room": ("family room","lv600s"),
     "Living & Dining": ("living","dining"),
     "Kitchen & Media Room": ("kitchen","media room"),
     "Master Suite": ("master","primary bedroom"),
     "Hallway & Entry": ("hallway","hall","foyer","laundry","guest bathroom","entry"),
     "Bedrooms": ("bedroom","guest room"),
     "Office": ("office","desk"),
-    "Front Porch": ("front porch","porch"),
+    "Front Porch": ("front porch","smart bridge"),
 }
 ALLOWED={"sensor","binary_sensor","switch","light","person","device_tracker","climate","media_player","number","humidifier","weather","fan","cover","lock"}
 def name(r):

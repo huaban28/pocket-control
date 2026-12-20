@@ -69,13 +69,13 @@ menu "Home Assistant dashboard"
 
     config HA_DIM_AFTER_SECONDS
         int "Dim display after inactivity (seconds)"
-        range 10 3600
+        range 10 119
         default 30
 
     config HA_DIM_BRIGHTNESS
         int "Idle backlight level (percent)"
         range 0 50
-        default 15
+        default 10
         help
             Any button press restores full brightness and is consumed as a wake
             action so an accidental toggle cannot occur from a dim screen.

@@ -4,6 +4,10 @@ s=Path('src/main/home_assistant_app.c').read_text()
 src=r"""
 #include <assert.h>
 #include <stdatomic.h>
+#include "power_policy.h"
+static atomic_bool sleep_pending;
+static bool wake_guard,stay_awake;
+static unsigned brightness=100;
 #include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
@@ -44,7 +48,24 @@ int http_request(const char *url,int method,const char *body,void *resp,int size
 """+s[s.index('enum { OFF_IDLE'):s.index('static void off_tick(void);')]+s[s.index('static void off_tick(void)\n{'):s.index('static void render_rows')]+s[s.index('static void all_lights_off'):s.index('static unsigned sync_entities')]+s[s.index('bool home_assistant_app_key'):]+"""
 #define key home_assistant_app_key
 int main(void){
+ unsigned idle=0;
+ for(unsigned second=1;second<=950;second++){
+    idle=power_idle_next(idle,false,false);
+    assert(power_brightness(idle,30,10)==(second<30?100:second<120?10:0));
+    assert((idle==POWER_SLEEP_SEC)==(second>=900));
+ }
+ assert(power_idle_next(idle,true,false)==0 && power_idle_next(idle,false,true)==0);
+ assert(power_brightness(power_idle_next(450,true,false),30,10)==100);
  s_entities[0].available=true;
+ s_selection=1;key(BSP_BTN_OK,BSP_BTN_LONG);assert(stay_awake);
+ key(BSP_BTN_OK,BSP_BTN_LONG);assert(!stay_awake);
+ s_selection=0;
+ wake_guard=true;key(BSP_BTN_DOWN,BSP_BTN_LONG);assert(!opened && !posted);wake_guard=false;
+ s_dimmed=1;brightness=0;
+ key(BSP_BTN_OK,BSP_BTN_CLICK);assert(brightness==100 && !s_dimmed && !opened && !posted && !individual);
+ s_dimmed=1;brightness=0;view=MENU;
+ key(BSP_BTN_OK,BSP_BTN_CLICK);assert(!opened && !individual);view=FAVORITES;
+ puts("Battery timers, USB, stay-awake and wake-only button checks passed");
  s_status=HA_STATUS_LINK_LIVE;
  key(BSP_BTN_UP,BSP_BTN_LONG);assert(opened==1);opened=0;
  key(BSP_BTN_OK,BSP_BTN_LONG);assert(confirm_ticks && !posted);
